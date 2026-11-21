@@ -2,7 +2,11 @@
 
 ## Request and answer paths
 
-React sends a JWT to FastAPI and keeps displayed chat history in account-scoped browser storage. FastAPI validates the message and derives identity from verified claims. Every HTTP response gets a server-generated request ID. Chat uses either a JSON response or a Server-Sent Events (SSE) stream.
+React sends a JWT to FastAPI and keeps displayed chat history in account-scoped browser storage. It also sends up to four completed previous turns from the active conversation, bounded to 8 KiB of serialized text. Server-issued HMAC receipts bind each turn to its authenticated account, conversation ID, text, and document selection. FastAPI validates the message/history and derives identity from verified claims. Every HTTP response gets a server-generated request ID. Chat uses either a JSON response or a Server-Sent Events (SSE) stream.
+
+Previous turns are untrusted reference data, separate from system instructions and current document evidence. Follow-ups with verified context skip long-term memory retrieval/saving; first-turn requests keep the existing semantic-memory path. No backend conversation store or extra generation call was added. See [Conversation context](CONVERSATION_CONTEXT.md) for limits, receipt validation, legacy-history handling, document-grounding boundaries and the limits of stateless verification.
+
+Semantic memory is filtered by owner, metric-specific embedding distance, available freshness metadata and conservative personal-query checks before prompting. It stays in a separate untrusted JSON field. Workflow and request metrics distinguish eligible memory retrieved from memory actually supplied to the answering component; legacy telemetry remains unknown. See [Memory fixes](MEMORY_FIXES.md) for thresholds, freshness limitations and the Agent Activity text-copy investigation.
 
 **General chat.** LangGraph's query router chooses a direct response or the full workflow. The full path enhances the query, looks up conversation memory, plans tasks, and runs research and review in parallel. Research uses Exa, the critic scores findings, and the revision loop is bounded. The final Summary Agent uses successful findings and known gaps to answer the original question. The Memory Save Agent decides what to retain after generation. Its decision stays internal.
 

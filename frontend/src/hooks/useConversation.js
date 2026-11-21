@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { streamChat } from "../api/chatStream";
+import { previousTurns } from "../api/conversationContext";
 
 function readStorage(key, fallback) {
     try {
@@ -109,14 +110,14 @@ export default function useConversation(user, account, token) {
                     : conversation),
         }));
         setQuery("");
-        void run(conversationId, message);
+        void run(conversationId, message, previousTurns(conversations, conversationId, account, documentIds));
     }
 
     function retry(message) {
         if (activeId === null || request.current) return;
         const pending = { id: message.id, query: message.query, status: "pending", documentIds: message.documentIds };
         updateMessage(activeId, message.id, pending);
-        void run(activeId, pending);
+        void run(activeId, pending, previousTurns(conversations, activeId, account, message.documentIds, message.id));
     }
 
     function updateMessage(conversationId, messageId, replacement) {
@@ -126,14 +127,14 @@ export default function useConversation(user, account, token) {
         }));
     }
 
-    async function run(conversationId, message) {
+    async function run(conversationId, message, history) {
         const controller = new AbortController();
         request.current = controller;
         let activity = [];
         setLive({ conversationId, messageId: message.id, text: "", activity });
 
         try {
-            const { answer, partial, sources } = await streamChat(message.query, token, controller.signal, (name, event) => {
+            const { answer, partial, sources, contextTurn } = await streamChat(message.query, token, controller.signal, (name, event) => {
                 if (name === "activity") {
                     activity = activity.some((item) => item.id === event.id)
                         ? activity.map((item) => item.id === event.id ? event : item)
@@ -143,8 +144,10 @@ export default function useConversation(user, account, token) {
                 } else if (name === "delta") {
                     setLive((previous) => ({ ...previous, text: previous.text + event.text }));
                 }
-            }, message.documentIds);
-            updateMessage(conversationId, message.id, { ...message, status: "complete", answer, activity, partial, sources });
+            }, message.documentIds, { conversationId, history });
+            updateMessage(conversationId, message.id, { ...message, status: "complete", answer, activity, partial, sources,
+                contextTurn, contextAccount: account, contextConversationId: String(conversationId),
+            });
         } catch (error) {
             updateMessage(conversationId, message.id, {
                 ...message,

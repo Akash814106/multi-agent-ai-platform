@@ -1,4 +1,6 @@
 from backend.utils.api_counter import increment
+from backend.conversation import contextual_prompt
+from backend.memory.policy import memory_prompt
 from backend.utils.chat_events import final_answer
 from backend.utils.groq_client import create_groq_client
 
@@ -35,7 +37,7 @@ def summary_agent(revision_output, *, stream_answer=False):
     return final_answer(llm, prompt, stream_answer=stream_answer)
 
 
-def synthesize_answer(question, findings, gaps):
+def synthesize_answer(question, findings, gaps, *, history=(), memory=""):
     prompt = f"""
     You are the Summary Agent writing the final user-facing answer.
 
@@ -60,4 +62,5 @@ def synthesize_answer(question, findings, gaps):
     Use readable Markdown. Return only the answer.
     """
     increment("summary")
+    prompt = contextual_prompt(prompt, history) if history else memory_prompt(prompt, memory)
     return final_answer(llm, prompt, retry_window=15, max_tokens=1800)

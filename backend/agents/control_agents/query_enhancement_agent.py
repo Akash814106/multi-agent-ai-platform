@@ -1,11 +1,12 @@
 from backend.utils.api_counter import increment
+from backend.conversation import contextual_prompt
 from backend.utils.chat_events import invoke_model
 from backend.utils.groq_client import create_groq_client
 
 
 llm = create_groq_client(1)
 
-def query_enhancement_agent(user_query):
+def query_enhancement_agent(user_query, *, history=()):
 
     prompt = f"""
     You are a Query Enhancement Agent.
@@ -62,5 +63,5 @@ def query_enhancement_agent(user_query):
     """
 
     increment("query_enhancement")
-    response = invoke_model(llm, prompt)
+    response = invoke_model(llm, contextual_prompt(prompt, history))
     return response.content.strip()

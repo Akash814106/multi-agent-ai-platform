@@ -1,4 +1,5 @@
 import json
+from backend.conversation import contextual_prompt
 from backend.utils.api_counter import increment
 from backend.utils.chat_events import invoke_model
 from backend.utils.groq_client import create_groq_client
@@ -7,7 +8,7 @@ from backend.utils.provider_errors import StepError
 
 llm = create_groq_client(1)
 
-def query_router_agent(user_query):
+def query_router_agent(user_query, *, history=()):
 
     prompt = f"""
     You are a Query Router Agent.
@@ -128,7 +129,7 @@ def query_router_agent(user_query):
     """
    
     increment("query_router")
-    response = invoke_model(llm, prompt, max_tokens=180, response_format={"type": "json_object"})
+    response = invoke_model(llm, contextual_prompt(prompt, history), max_tokens=180, response_format={"type": "json_object"})
 
     result = json.loads(response.content)
     if not isinstance(result, dict) or result.get("decision") not in {"DIRECT_RESPONSE", "MULTI_AGENT_WORKFLOW"}:

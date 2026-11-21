@@ -9,6 +9,7 @@ class WorkflowMetrics:
         self.revision_rate = 0
 
         self.memory_used = False
+        self.memory_retrieved = False
 
         self.execution_time = 0
         self.avg_time_per_task = 0

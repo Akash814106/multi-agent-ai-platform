@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 import groq
 import httpx
 import requests
+import mongomock
 from pymongo.errors import OperationFailure
 
 with patch.dict("os.environ", {
@@ -53,19 +54,14 @@ class ChatStreamTests(unittest.TestCase):
         self.headers = {"Authorization": f"Bearer {token}"}
 
     def test_routes_and_account_round_trip(self):
-        users = {}
-        collection = Mock()
-        collection.find_one.side_effect = lambda filters: users.get(filters["email"])
-        collection.insert_one.side_effect = lambda user: users.update({
-            user["email"]: {**user, "_id": "test-user"},
-        })
+        collection = mongomock.MongoClient().workspace_test.users
         password = "test-password"
         with patch.object(main, "users_collection", collection):
             self.assertEqual(self.client.get("/").status_code, 200)
             self.assertEqual(self.client.post("/register", json={
                 "username": "Workspace Tester", "email": self.user, "password": password,
             }).status_code, 200)
-            self.assertNotEqual(users[self.user]["password"], password)
+            self.assertNotEqual(collection.find_one({"email": self.user})["password"], password)
             self.assertEqual(self.client.post("/login", json={
                 "email": self.user, "password": "wrong",
             }).status_code, 401)
@@ -86,7 +82,7 @@ class ChatStreamTests(unittest.TestCase):
 
     def test_account_database_failure_preserves_cors_and_hides_details(self):
         collection = Mock()
-        collection.find_one.side_effect = OperationFailure("private database error", code=8000)
+        collection.find.side_effect = OperationFailure("private database error", code=8000)
         origin = "http://localhost:5173"
         payload = {"username": "Workspace Tester", "email": self.user, "password": "test-password"}
         with patch.object(main, "users_collection", collection), self.assertLogs(main.logger, level="WARNING"):

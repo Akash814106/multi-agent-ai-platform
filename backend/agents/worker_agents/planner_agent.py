@@ -1,4 +1,6 @@
 from backend.utils.api_counter import increment
+from backend.conversation import contextual_prompt
+from backend.memory.policy import memory_prompt
 from backend.utils.chat_events import invoke_model
 from backend.utils.groq_client import create_groq_client
 
@@ -6,7 +8,7 @@ from backend.utils.groq_client import create_groq_client
 
 llm = create_groq_client(1)
 
-def planner_agent(user_query):
+def planner_agent(user_query, *, history=(), memory=""):
 
     prompt = f"""
     You are a Planner Agent.
@@ -95,6 +97,7 @@ def planner_agent(user_query):
     """
 
     increment("planner")
+    prompt = contextual_prompt(prompt, history) if history else memory_prompt(prompt, memory)
     reponse = invoke_model(llm, prompt, max_tokens=400)
 
     return reponse.content

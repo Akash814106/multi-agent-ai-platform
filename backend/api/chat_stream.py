@@ -7,6 +7,7 @@ from time import monotonic
 from starlette.concurrency import run_in_threadpool
 
 from backend.documents.answers import answer_documents
+from backend.conversation import issue_turn
 from backend.documents.extraction import DocumentError
 from backend.utils.chat_events import ChatCancelled, ChatEvents, chat_events
 from backend.utils.provider_errors import chat_failure_message, classify_error, log_failure
@@ -19,7 +20,7 @@ logger = logging.getLogger(__name__)
 CHAT_DEADLINE_SECONDS = 280
 
 
-async def stream_chat(query, user, *, owner=None, document_ids=()):
+async def stream_chat(query, user, *, owner=None, document_ids=(), history=(), conversation_id=None, claims=None):
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
     stopped = Event()
@@ -52,7 +53,9 @@ async def stream_chat(query, user, *, owner=None, document_ids=()):
         context_token = chat_events.set(events)
         try:
             events.check_cancelled()
-            result = answer_documents(query, owner, document_ids) if document_ids else run_workflow(query, user)
+            options = {"history": history} if history else {}
+            result = (answer_documents(query, owner, document_ids, **options) if document_ids
+                      else run_workflow(query, user, **options))
             answer = result.get("final_summary")
             outcome = result["completion_status"]
             if outcome == "failed" or not answer:
@@ -64,6 +67,8 @@ async def stream_chat(query, user, *, owner=None, document_ids=()):
                     payload["sources"] = result["sources"]
                 if outcome == "partial":
                     payload["completion_status"] = "partial"
+                elif conversation_id and claims:
+                    payload["context_turn"] = issue_turn(query, answer, claims, conversation_id, document_ids)
                 emit("done", payload, "partial" if outcome == "partial" else "success")
         except ChatCancelled:
             outcome = "cancelled"

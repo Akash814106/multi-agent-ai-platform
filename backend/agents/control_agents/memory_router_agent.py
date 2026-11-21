@@ -1,4 +1,5 @@
 from backend.utils.api_counter import increment
+from backend.memory.policy import memory_prompt
 from backend.utils.chat_events import invoke_model
 from backend.utils.groq_client import create_groq_client
 
@@ -17,7 +18,7 @@ def memory_router_agent(user_query,memory_context):
     {user_query}
 
     Retrieved Memory:
-    {memory_context}
+    See the separate memory field in the user message.
 
     Return ONLY one of:
 
@@ -32,5 +33,5 @@ def memory_router_agent(user_query,memory_context):
     """
 
     increment("memory_router")
-    response = invoke_model(llm, prompt)
+    response = invoke_model(llm, memory_prompt(prompt, memory_context))
     return response.content

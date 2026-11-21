@@ -37,6 +37,8 @@ class RequestMetrics:
         self.steps = {}
         self.passages = None
         self.llm_calls = 0
+        self.memory_retrieved = None
+        self.memory_used = None
         self.lock = Lock()
 
     def begin(self, owner, workflow):
@@ -72,6 +74,7 @@ class RequestMetrics:
                 "duration_ms": round((monotonic() - self.started) * 1000),
                 "steps": steps, "agent_count": len(steps), "retrieved_passages": self.passages,
                 "llm_calls": self.llm_calls,
+                "memory_retrieved": self.memory_retrieved, "memory_used": self.memory_used,
                 "complete": self.status not in {"cancelled", "timeout"} and all(
                     step["status"] != "incomplete" for step in steps
                 ),

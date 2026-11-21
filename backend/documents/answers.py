@@ -1,4 +1,5 @@
 import re
+from backend.conversation import retrieval_question
 
 from backend.documents.response_format import (
     CITATION, buffer_possible_json, format_structured_reply, normalize_citations,
@@ -13,10 +14,10 @@ from backend.utils.telemetry import active_metrics
 INSUFFICIENT = "The selected documents do not provide enough information to answer this question."
 
 
-def answer_documents(query, owner, document_ids, *, lookup=None, generate=None):
+def answer_documents(query, owner, document_ids, *, lookup=None, generate=None, history=()):
     sources = run_step(
         "Document Retrieval", "Finds relevant passages in the selected documents.",
-        lookup or retrieve, owner, list(dict.fromkeys(document_ids)), query,
+        lookup or retrieve, owner, list(dict.fromkeys(document_ids)), retrieval_question(query, history),
     )
     metrics = active_metrics.get()
     if metrics:
@@ -58,6 +59,7 @@ def answer_documents(query, owner, document_ids, *, lookup=None, generate=None):
                 query,
                 evidence=[{"id": source["id"], "text": source["excerpt"]} for source in sources],
                 stream_text=visible_text,
+                **({"history": history} if history else {}),
             )
             if reply.strip().rstrip(".").casefold() == INSUFFICIENT.rstrip(".").casefold():
                 return INSUFFICIENT, []

@@ -44,6 +44,7 @@ def public_record(record):
             "retrieved_passages", "llm_calls", "complete",
         )},
         "started_at": record["started_at"].replace(tzinfo=UTC),
+        "memory_retrieved": record.get("memory_retrieved"), "memory_used": record.get("memory_used"),
     }
 
 

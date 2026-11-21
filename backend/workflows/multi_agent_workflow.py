@@ -2,10 +2,11 @@ import time
 from datetime import datetime
 
 from backend.utils.workflow_metrics import WorkflowMetrics
+from backend.utils.telemetry import active_metrics
 
 from backend.graph.graph import run_graph
 
-def run_workflow(user_query, current_user):
+def run_workflow(user_query, current_user, *, history=()):
 
     start_time = time.time()
 
@@ -16,6 +17,7 @@ def run_workflow(user_query, current_user):
         "current_user": current_user,
 
         "user_query": user_query,
+        "conversation_history": list(history),
 
         "enhanced_user_query": "",
 
@@ -26,6 +28,8 @@ def run_workflow(user_query, current_user):
         "memory_decision": "",
 
         "memory_context": "",
+        "memory_retrieved": False,
+        "memory_used": False,
 
         "goal": "",
 
@@ -49,9 +53,12 @@ def run_workflow(user_query, current_user):
         ""
     )
 
-    metrics.memory_used = bool(
-        state.get("memory_context")
-    )
+    metrics.memory_retrieved = bool(state.get("memory_retrieved", state.get("memory_context")))
+    metrics.memory_used = bool(state.get("memory_used", False))
+    request_metrics = active_metrics.get()
+    if request_metrics:
+        request_metrics.memory_retrieved = metrics.memory_retrieved
+        request_metrics.memory_used = metrics.memory_used
 
     metrics.task_count = graph_metrics.get(
         "task_count",

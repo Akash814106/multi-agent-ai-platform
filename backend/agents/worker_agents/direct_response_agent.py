@@ -3,6 +3,8 @@ import json
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from backend.documents.response_format import wants_json
+from backend.conversation import HISTORY_RULES, contextual_prompt
+from backend.memory.policy import memory_prompt
 from backend.utils.api_counter import increment
 from backend.utils.chat_events import final_answer
 from backend.utils.groq_client import create_groq_client
@@ -10,7 +12,7 @@ from backend.utils.groq_client import create_groq_client
 
 llm = create_groq_client(1)
 
-def direct_response_agent(user_query, *, evidence=None, stream_text=None):
+def direct_response_agent(user_query, *, evidence=None, stream_text=None, history=(), memory=""):
     if evidence is not None:
         instructions = """
 Answer the question in the JSON user message using only its evidence array.
@@ -41,9 +43,13 @@ Answer in complete conversational sentences with inline citations, such as [1].
 Do not return an object, JSON, or a code fence. The input JSON is only a container
 for the question and evidence. Include only facts relevant to the question.
 """
+        payload = {"question": user_query, "evidence": evidence}
+        if history:
+            instructions += "\n" + HISTORY_RULES + "\nOnly the current evidence array supports document claims, never previous_turns."
+            payload["previous_turns"] = history
         prompt = [
             SystemMessage(content=instructions),
-            HumanMessage(content=json.dumps({"question": user_query, "evidence": evidence}, ensure_ascii=False)),
+            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
         ]
         increment("direct_response")
         return final_answer(llm, prompt, max_tokens=650, stream_text=stream_text)
@@ -89,4 +95,5 @@ for the question and evidence. Include only facts relevant to the question.
     """
 
     increment("direct_response")
+    prompt = contextual_prompt(prompt, history) if history else memory_prompt(prompt, memory)
     return final_answer(llm, prompt, max_tokens=400)

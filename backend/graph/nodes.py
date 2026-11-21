@@ -8,6 +8,7 @@ from backend.memory.chroma_memory import (
     retrieve_memory,
     save_memory,
 )
+from backend.memory.policy import memory_text
 
 from backend.workflows.task_processor import process_task, queue_research
 
@@ -59,11 +60,21 @@ def optional_step(*args):
         return None
 
 
+def history_options(state):
+    history = state.get("conversation_history")
+    return {"history": history} if history else {}
+
+
+def memory_options(state):
+    text = state.get("memory_context", "")
+    return {"memory": text} if text and not state.get("conversation_history") and state.get("memory_decision") == "USE_MEMORY" else {}
+
+
 def query_router_node(state: AgentState):
 
     router_result = run_step(
         "Query Router Agent", "Chooses how to answer the request.",
-        query_router_agent, state["user_query"]
+        query_router_agent, state["user_query"], **history_options(state)
     )
 
     return {
@@ -74,7 +85,7 @@ def query_enhancement_node(state: AgentState):
 
     enhanced_user_query = run_step(
         "Query Enhancement Agent", "Clarifies the request for the workflow.",
-        query_enhancement_agent, state["user_query"]
+        query_enhancement_agent, state["user_query"], **history_options(state)
     )
 
     return {
@@ -82,6 +93,9 @@ def query_enhancement_node(state: AgentState):
     }
 
 def memory_node(state: AgentState):
+    if state.get("conversation_history"):
+        return {"memory_context": "", "memory_decision": "SKIP_MEMORY", "memory_retrieved": False, "memory_used": False,
+                "enhanced_query": state["enhanced_user_query"]}
 
     memories = optional_step(
         "Memory Retrieval", "Looks up relevant saved context.", retrieve_memory,
@@ -89,15 +103,7 @@ def memory_node(state: AgentState):
         state["current_user"],
     )
 
-    if memories and memories[0]:
-
-        memory_context = "\n".join(
-            memories[0]
-        )
-
-    else:
-
-        memory_context = ""
+    memory_context = memory_text(state["enhanced_user_query"], memories)
 
     enhanced_query = state["enhanced_user_query"]
 
@@ -116,19 +122,13 @@ def memory_node(state: AgentState):
 
         if not isinstance(memory_decision, str):
             memory_decision = "SKIP_MEMORY"
-        if memory_decision.strip() == "USE_MEMORY":
-
-            enhanced_query = f"""
-Memory:
-{memory_context}
-
-Question:
-{state["enhanced_user_query"]}
-"""
+        memory_decision = "USE_MEMORY" if memory_decision.strip() == "USE_MEMORY" else "SKIP_MEMORY"
 
     return {
 
         "memory_context": memory_context,
+        "memory_retrieved": bool(memory_context),
+        "memory_used": False,
 
         "memory_decision": memory_decision,
 
@@ -143,7 +143,7 @@ def planner_node(state: AgentState):
         state.get(
             "enhanced_query",
             state["enhanced_user_query"]
-        )
+        ), **history_options(state), **memory_options(state)
     )
 
     goal = ""
@@ -225,14 +225,18 @@ def final_summary_node(state: AgentState):
     answer = run_step(
         "Summary Agent", "Writes the answer to the original question.",
         synthesize_answer, state["user_query"], "\n\n".join(findings), "\n".join(gaps),
+        **history_options(state), **memory_options(state),
     )
     return {
         "final_summary": answer,
+        "memory_used": bool(memory_options(state)),
         "completion_status": "partial" if gaps else "complete",
     }
 
 
 def memory_save_node(state: AgentState):
+    if state.get("conversation_history"):
+        return {}
 
     if not state.get("final_summary") or state.get("completion_status") == "partial":
 
@@ -273,6 +277,13 @@ def memory_save_node(state: AgentState):
     return {}
 
 def direct_response_node(state: AgentState):
+    if state.get("conversation_history"):
+        result = run_step(
+            "Direct Response Agent", "Answers with previous turns from this conversation.",
+            direct_response_agent, state["user_query"], **history_options(state),
+        )
+        return {"memory_context": "", "memory_retrieved": False, "memory_used": False,
+                "final_summary": result, "completion_status": "complete"}
 
     memories = optional_step(
         "Memory Retrieval", "Looks up relevant saved context.", retrieve_memory,
@@ -283,34 +294,18 @@ def direct_response_node(state: AgentState):
 
     )
 
-    memory_context = ""
-
-    enhanced_query = state["user_query"]
-
-    if memories and memories[0]:
-
-        memory_context = "\n".join(
-
-            memories[0]
-
-        )
-
-        enhanced_query = f"""
-Memory:
-{memory_context}
-
-Question:
-{state["user_query"]}
-"""
+    memory_context = memory_text(state["user_query"], memories)
 
     result = run_step(
         "Direct Response Agent", "Writes the answer directly.", direct_response_agent,
-        enhanced_query
+        state["user_query"], **({"memory": memory_context} if memory_context else {}),
     )
 
     return {
 
         "memory_context": memory_context,
+        "memory_retrieved": bool(memory_context),
+        "memory_used": bool(memory_context),
 
         "final_summary": result,
         "completion_status": "complete",

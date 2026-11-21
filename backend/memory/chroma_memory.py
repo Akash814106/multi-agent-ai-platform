@@ -1,5 +1,7 @@
 import chromadb
 from uuid import uuid4
+from time import time
+from backend.memory.policy import filter_matches
 
 client = chromadb.PersistentClient(path="./chroma_db")
 
@@ -17,7 +19,8 @@ def save_memory(
         documents=[memory_text],
         metadatas=[
             {
-                "user_email": user_email
+                "user_email": user_email,
+                "created_at": time(),
             }
         ],
         ids=[uuid4().hex]
@@ -31,10 +34,13 @@ def retrieve_memory(
 
     results = collection.query(
         query_texts=[query],
-        n_results=3,
+        n_results=6,
         where={
             "user_email": user_email
-        }
+        },
+        include=["documents", "metadatas", "distances"],
     )
-
-    return results["documents"]
+    configuration = collection.configuration
+    index = configuration.get("hnsw") or configuration.get("spann") or {}
+    metric = index.get("space") or (collection.metadata or {}).get("hnsw:space", "l2")
+    return filter_matches(query, user_email, results, metric)
