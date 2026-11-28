@@ -8,7 +8,7 @@ import json
 
 from pymongo.errors import PyMongoError
 
-from backend.auth.accounts import AccountIdentityError, ensure_email_index, inspect_email_risks
+from backend.auth.accounts import AccountIdentityError, ensure_email_index, inspect_email_risks, registration_blocked
 
 
 def main():
@@ -20,9 +20,11 @@ def main():
         try:
             risks = inspect_email_risks(users_collection)
             print(json.dumps(risks))
-            if risks["invalid_email_records"] or risks["duplicate_email_groups"]:
+            if registration_blocked(risks):
                 print("BLOCKED: review existing account identities manually; no records changed.")
                 return 1
+            if risks["unaddressable_email_records"]:
+                print("Legacy blank/missing/null email records are preserved; new registrations still require valid email addresses.")
             if args.create_index:
                 ensure_email_index(users_collection)
                 print("Unique email index verified. No account records changed.")

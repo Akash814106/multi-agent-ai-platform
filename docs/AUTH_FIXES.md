@@ -2,6 +2,10 @@
 
 Date: 2026-11-22. Scope: authentication validation, password verification/storage, email identity lookup, and unique-index preparation only. The original [audit report](FINAL_AUDIT_REPORT.md) remains a record of the pre-fix results.
 
+Follow-up: [registration with blank legacy records](LEGACY_REGISTRATION_FIX.md)
+documents the current partial-index policy and deployment steps. The full-index
+preflight behavior and manual-action discussion below describe the earlier fix.
+
 ## Root causes and fixes
 
 **AF-01:** plain bcrypt discarded password bytes after byte 72. New passwords now use Passlib's already-installed, versioned `bcrypt_sha256` scheme. It hashes the full UTF-8 input before bcrypt, so ASCII and Unicode suffixes remain significant. The context still verifies legacy bcrypt hashes. No stored password hash is rewritten automatically and no dependency was added. This is the library's supported composition, not an application-specific prehash; see [Passlib documentation](https://passlib.readthedocs.io/en/stable/lib/passlib.hash.bcrypt_sha256.html).

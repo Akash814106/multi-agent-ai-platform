@@ -1,14 +1,20 @@
 """AF-01/02/03 tests. Import the audit module first for isolated app storage."""
 import copy
+import io
 import json
+import threading
 import unittest
+from contextlib import redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
+
+import mongomock
 
 from passlib.hash import bcrypt
 from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from backend import test_audit_regressions as audit
-from backend.auth.accounts import AccountIdentityError, EMAIL_INDEX, ensure_email_index, inspect_email_risks
+from backend.auth.accounts import AccountIdentityError, EMAIL_FILTER, EMAIL_INDEX, ensure_email_index, inspect_email_risks
 from backend.auth.auth import hash_password, pwd_context, verify_password
 from backend.auth.jwt_handler import verify_access_token
 from backend.auth.models import MAX_PASSWORD_BYTES
@@ -93,6 +99,134 @@ class AuthValidationTests(AuthSecurityTests):
 
 
 class AccountIndexTests(AuthSecurityTests):
+    def test_unaddressable_legacy_accounts_survive_registration_unchanged(self):
+        legacy = [
+            {"_id": "blank", "username": "", "email": "", "password": "legacy-hash"},
+            {"_id": "second-blank", "email": ""},
+            {"_id": "null", "email": None}, {"_id": "missing"},
+        ]
+        # mongomock does not apply partial filters to duplicate detection while
+        # building an index. Exercise cold creation with each legacy form alone.
+        for row in legacy:
+            collection = mongomock.MongoClient().cold_partial.users
+            collection.insert_one(copy.deepcopy(row))
+            ensure_email_index.cache_clear()
+            with patch.object(audit.main, "users_collection", collection):
+                self.assertEqual(self.register(email="new@example.com").status_code, 200)
+            self.assertEqual(collection.find_one({"_id": row["_id"]}), row)
+        # Its insert-time constraint enforcement does support partial filters.
+        ensure_email_index.cache_clear()
+        ensure_email_index(self.users)
+        self.users.insert_many(copy.deepcopy(legacy))
+        ensure_email_index.cache_clear()
+        self.assertEqual(inspect_email_risks(self.users)["unaddressable_email_records"], 4)
+        self.assertEqual(self.register(email="new@example.com").status_code, 200)
+        self.assertEqual(self.client.post("/login", json={
+            "email": "NEW@example.com", "password": "audit-disposable",
+        }).status_code, 200)
+        for row in legacy:
+            self.assertEqual(self.users.find_one({"_id": row["_id"]}), row)
+        for email in ("", " ", None, "bad"):
+            self.assertEqual(self.register(email=email).status_code, 422)
+        self.assertEqual(self.users.count_documents({}), 5)
+
+    def test_checker_read_only_and_explicit_index_modes_use_same_policy(self):
+        from backend.auth import check_accounts, database
+        row = {"username": "", "email": "", "password": "unchanged"}
+        self.users.insert_one(row)
+        before = list(self.users.find({}))
+        for flag in ([], ["--create-index"]):
+            output = io.StringIO()
+            with (patch.object(database, "users_collection", self.users),
+                  patch.object(database.client, "close"),
+                  patch("sys.argv", ["check_accounts", *flag]), redirect_stdout(output)):
+                self.assertEqual(check_accounts.main(), 0)
+            self.assertIn('"unaddressable_email_records": 1', output.getvalue())
+            self.assertEqual(list(self.users.find({})), before)
+            if not flag:
+                self.assertEqual(list(self.users.index_information()), ["_id_"])
+        self.assertEqual(self.users.index_information()[EMAIL_INDEX]["partialFilterExpression"], EMAIL_FILTER)
+
+    def test_other_malformed_legacy_emails_still_fail_closed(self):
+        for email in ("bad", " ", 42, [], ["claim@example.com"], {"address": "claim@example.com"}):
+            with self.subTest(value_type=type(email).__name__):
+                self.users.delete_many({})
+                ensure_email_index.cache_clear()
+                self.users.insert_one({"email": email})
+                with patch.object(self.users, "create_index") as create:
+                    self.assertEqual(self.register().status_code, 503)
+                    create.assert_not_called()
+                self.assertEqual(self.users.count_documents({}), 1)
+
+    def test_blank_legacy_does_not_hide_normalized_valid_duplicates(self):
+        self.users.insert_many([
+            {"email": ""}, {"email": "same@example.com"}, {"email": " SAME@EXAMPLE.COM "},
+        ])
+        before = list(self.users.find({}))
+        self.assertEqual(self.register().status_code, 503)
+        self.assertEqual(list(self.users.find({})), before)
+
+    def test_noncanonical_legacy_identity_is_reserved_with_blank_record(self):
+        rows = [{"email": "", "username": ""}, {"email": " Legacy@Example.COM "}]
+        self.users.insert_many(rows)
+        before = list(self.users.find({}))
+        self.assertEqual(self.register(email="legacy@example.com").status_code, 400)
+        self.assertEqual(list(self.users.find({})), before)
+        self.assertEqual(self.register(email="different@example.com").status_code, 200)
+
+    def test_concurrent_normalized_registration_with_blank_legacy(self):
+        legacy = {"_id": "blank", "username": "", "email": "", "password": "unchanged"}
+        self.users.insert_one(legacy)
+        ensure_email_index(self.users)
+        barrier = threading.Barrier(2)
+        atomic_insert = threading.Lock()
+        original = self.users.insert_one
+
+        def race(*args, **kwargs):
+            barrier.wait(timeout=10)
+            # Model MongoDB's atomic constraint check; mongomock's insert is
+            # not atomic. No application locking substitutes for the DB index.
+            with atomic_insert:
+                return original(*args, **kwargs)
+
+        with patch.object(self.users, "insert_one", side_effect=race):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(lambda email: self.register(email=email),
+                                            ["Race@Example.COM", " race@example.com "]))
+        self.assertEqual(sorted(response.status_code for response in results), [200, 400])
+        self.assertEqual(self.users.count_documents({"email": "race@example.com"}), 1)
+        self.assertEqual(self.users.find_one({"_id": "blank"}), legacy)
+
+    def test_legacy_unicode_normalization_reserves_identity_without_migration(self):
+        for stored, submitted in [("\u00a0Legacy@Example.COM\u2003", "legacy@example.com"),
+                                  ("\u212a@example.com", "k@example.com")]:
+            with self.subTest(identity_form="unicode legacy"):
+                self.users.delete_many({})
+                ensure_email_index.cache_clear()
+                row = {"_id": "legacy-unicode", "email": stored, "username": "Legacy",
+                       "password": hash_password("old-password")}
+                self.users.insert_one(row)
+                self.assertEqual(self.register(email=submitted).status_code, 400)
+                result = self.client.post("/login", json={"email": submitted, "password": "old-password"})
+                self.assertEqual(result.status_code, 200)
+                claims = verify_access_token(result.json()["access_token"])
+                self.assertEqual((claims["sub"], claims["user_id"]), (stored, row["_id"]))
+                self.assertEqual(self.users.find_one({"_id": row["_id"]}), row)
+
+    def test_incompatible_partial_index_is_not_replaced(self):
+        self.users.create_index([("email", 1)], name=EMAIL_INDEX, unique=True,
+                                partialFilterExpression={"email": {"$exists": True}})
+        before = self.users.index_information()
+        self.assertEqual(self.register().status_code, 503)
+        self.assertEqual(self.users.index_information(), before)
+
+    def test_equivalent_partial_index_is_reused(self):
+        self.users.create_index([("email", 1)], name="existing_partial_email", unique=True,
+                                partialFilterExpression=EMAIL_FILTER)
+        with patch.object(self.users, "create_index") as create:
+            self.assertEqual(ensure_email_index(self.users), "existing_partial_email")
+            create.assert_not_called()
+
     def test_preflight_counts_normalized_collisions_without_mutation(self):
         self.users.insert_many([
             {"email": "same@example.com"}, {"email": " SAME@EXAMPLE.COM "}, {"email": "bad"}, {},
@@ -101,6 +235,7 @@ class AccountIndexTests(AuthSecurityTests):
         with patch.object(self.users, "create_index") as create:
             risks = inspect_email_risks(self.users)
             self.assertEqual(risks, {"accounts": 4, "invalid_email_records": 2,
+                                     "unaddressable_email_records": 1,
                                      "noncanonical_email_records": 1, "duplicate_email_groups": 1,
                                      "accounts_in_duplicate_groups": 2})
             with self.assertRaises(AccountIdentityError):
@@ -116,6 +251,7 @@ class AccountIndexTests(AuthSecurityTests):
         info = self.users.index_information()[EMAIL_INDEX]
         self.assertTrue(info["unique"])
         self.assertEqual(info["key"], [("email", 1)])
+        self.assertEqual(info["partialFilterExpression"], EMAIL_FILTER)
         self.users.insert_one({"email": "same@example.com"})
         with self.assertRaises(DuplicateKeyError):
             self.users.insert_one({"email": "same@example.com"})
