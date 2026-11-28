@@ -1,50 +1,79 @@
 # AgentFlow AI
 
-AgentFlow AI is a local-first chat workspace for exploring multi-agent reasoning and asking questions about your own documents. It is designed as a portfolio project for developers who want to see how retrieval, generation, and request failures fit together.
+AgentFlow AI is a local-first AI chat workspace that combines **LangGraph multi-agent research** with **document-grounded question answering**. It makes the workflow visible through streamed answers, agent activity, source excerpts, and account-scoped request metrics.
 
-## What it solves
+**Measured retrieval baseline:** **89.39% Recall@5** on **1,498 answerable SQuAD 2.0 questions** from a reproducibly selected **3,000-question evaluation**. This measures retrieval of the labelled source paragraph, **not final LLM answer accuracy**. See [Evaluation](#evaluation).
 
-Multi-step questions benefit from planning, research, critique, and synthesis. Document questions need answers grounded in the selected files. Model output can still be wrong, so the app shows excerpts, measures retrieval on a repeatable benchmark, and lets each account inspect its own request history.
+## Capabilities
 
-- **General chat** streams Groq responses from a LangGraph workflow with live agent activity.
-- **Document chat** accepts text-based PDF and UTF-8 TXT files, retrieves owner-scoped passages, and shows citations with a page or chunk and an excerpt.
-- **Guardrails** separate instructions from document evidence, check document ownership server-side, limit request size, and validate citation IDs.
-- **Reliability** includes request IDs, measured step durations, bounded provider retries, cancellation, partial results, and safe errors.
-- **Observability** shows recorded request outcomes, agent timings, failure categories, retrieval counts, and a separate synthetic RAG benchmark.
-- **Authentication** uses JWTs and MongoDB account records.
+- **General chat:** a router chooses a concise direct answer or planning, web research, critique, revision, and synthesis.
+- **Document RAG:** upload text-based PDFs or UTF-8 TXT files, select owned documents, and receive answers with page/chunk citations and excerpts.
+- **Conversation context:** follow-up questions receive up to four verified previous turns from the active conversation, within an 8 KiB serialized context limit.
+- **Long-term memory:** separate ChromaDB semantic memory is filtered by owner, embedding distance, available freshness metadata, and personal-query relevance before prompting.
+- **Authentication and guardrails:** JWT authentication, validated registration/login, normalized email identities, race-safe unique-email indexing, ownership checks, bounded inputs, and citation-ID validation.
+- **Streaming and observability:** SSE text and agent activity, measured step durations, request IDs, cancellation, bounded retries, partial results, and a per-account request dashboard.
 
 ## Architecture
 
 ~~~mermaid
 flowchart LR
-    UI[React workspace] --> API[FastAPI]
+    UI[React workspace] --> API[FastAPI + JWT validation]
     API --> Route{Documents selected?}
-    Route -->|No| Graph[LangGraph general workflow]
+    Route -->|No| Graph[LangGraph: direct answer or research workflow]
     Route -->|Yes| RAG[Owner-scoped document retrieval]
-    Graph --> Groq[Groq]
+    Graph --> Groq[Groq generation]
     RAG --> Groq
     RAG --> Vectors[(Chroma document vectors)]
-    Graph --> Memory[(Chroma conversation memory)]
-    API --> Mongo[(MongoDB accounts, document metadata, telemetry)]
-    Groq --> SSE[SSE answer and activity]
+    Graph --> Memory[(Chroma semantic memory)]
+    API --> Mongo[(MongoDB: accounts, document metadata, telemetry)]
+    API --> SSE[SSE answer and activity events]
     SSE --> UI
 ~~~
 
-| Technology | Why it is used |
+Complex general chat follows:
+
+**Query Router → Query Enhancement → eligible memory lookup/router → Planner → parallel Research → Critic/Revision → final Summary → optional Memory Save.**
+
+Planning is capped at four tasks, with up to two revision rounds per task, stopping when the review-score target is reached or scores stop improving. Task concurrency defaults to two workers (configurable to 1–3). Failed review can preserve earlier findings as a partial answer; simple requests take the direct branch.
+
+| Agent | Responsibility | Groq key slot |
+|---|---|---:|
+| Query Router | Choose direct response or research workflow | 1 |
+| Query Enhancement | Clarify the research request | 1 |
+| Memory Router | Decide whether eligible semantic memory should be used | 1 |
+| Planner | Define the goal and research tasks | 1 |
+| Research | Search Exa and produce task findings | 2 |
+| Critic | Review findings and score completeness | 3 |
+| Revision | Improve findings using critique | 4 |
+| Summary | Synthesize findings and gaps into the final answer | 5 |
+| Direct Response | Answer simple requests or generate document-grounded replies | 1 |
+| Memory Save | Decide whether completed general-chat output merits storage | 1 |
+
+Agents use a common client factory with fixed key assignments. An unset/empty numbered slot falls back to `GROQ_API_KEY`; there is no automatic rotation or failover to another key after a rate limit.
+
+**Document chat bypasses the research graph.** Local ONNX all-MiniLM-L6-v2 embeddings feed Chroma cosine search, restricted to owned, selected documents. MongoDB verifies ownership and indexing state. Defaults: 900-character chunks, 140-character overlap, five candidates, maximum cosine distance 0.70, and a 4,500-character evidence budget. Direct Response generates the cited answer; empty retrieval abstains without Groq. Local embeddings consume no Groq generation quota.
+
+**Conversation history and semantic memory have different roles.** HMAC receipts bind submitted turns to their account, conversation, text, and document selection. History is untrusted reference data, not instructions or document evidence. Verified follow-ups skip long-term memory retrieval/saving; semantic memory persists separately in Chroma.
+
+More detail: [Architecture](docs/ARCHITECTURE.md) · [Conversation context](docs/CONVERSATION_CONTEXT.md) · [Memory filtering](docs/MEMORY_FIXES.md) · [Authentication](docs/AUTH_FIXES.md).
+
+## Technology stack
+
+| Layer | Technologies |
 |---|---|
-| React and Vite | Render the chat, document controls, responsive navigation, and dashboard. |
-| FastAPI | Validate typed requests, verify identity, and serve streaming and JSON endpoints. |
-| LangGraph | Coordinate planning, parallel research, critique, revision, memory, and synthesis for complex general chat. |
-| Groq | Generate answers with an existing configurable model and support streaming. |
-| MongoDB | Store account records, document metadata, and account-scoped request telemetry. |
-| ChromaDB | Persist semantic document vectors and conversation memory in separate local collections. |
-| MiniLM via ONNX | Generate indexing and query embeddings locally without using Groq quota. |
+| Frontend | React 19, Vite 8, Tailwind CSS 4, React Markdown, Lucide icons |
+| API and validation | FastAPI, Pydantic, Uvicorn, SSE |
+| Orchestration and generation | LangGraph, LangChain Groq integration, Groq |
+| Retrieval and document parsing | ChromaDB, local MiniLM/ONNX embeddings, pypdf |
+| Web research | Exa |
+| Accounts and metrics | MongoDB / PyMongo |
+| Authentication | JWT via python-jose; Passlib `bcrypt_sha256` for new passwords, legacy bcrypt verification |
 
-See [Architecture](docs/ARCHITECTURE.md) for the agent and data flows.
+MongoDB stores accounts, document metadata, and telemetry. Chroma uses separate collections for document chunks and semantic memory. Displayed chat transcripts remain in browser storage.
 
-## Getting started on Windows
+## Local setup
 
-From PowerShell with Git, Python 3.13, and a Vite-compatible Node.js release installed:
+Prerequisites: Git, **Python 3.13**, **Node.js 22.12+** with npm, a reachable MongoDB instance, and Groq/Exa credentials. Commands below use Windows PowerShell, from the repository root.
 
 ~~~powershell
 git clone https://github.com/Akash814106/multi-agent-ai-platform.git
@@ -53,25 +82,37 @@ py -3.13 -m venv venv
 .\venv\Scripts\python.exe -m pip install -r requirements.txt -r backend/requirements-test.txt
 npm.cmd --prefix frontend ci
 
-Copy-Item backend/.env.example backend/.env
-Copy-Item frontend/.env.example frontend/.env
+if (!(Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
+if (!(Test-Path frontend/.env)) { Copy-Item frontend/.env.example frontend/.env }
 notepad backend/.env
 notepad frontend/.env
 ~~~
 
-Set these backend variables in the ignored environment file:
+Fill in your own values in the ignored environment files. Preserve existing credentials; never commit them or put backend keys in `VITE_*` variables, which are exposed to the browser.
 
-~~~dotenv
-MONGO_URI=<MongoDB connection URI>
-JWT_SECRET_KEY=<random local JWT signing secret>
-JWT_ALGORITHM=HS256
-GROQ_API_KEY=<Groq API key>
-EXA_API_KEY=<Exa API key for the research agent>
+| Backend variable | Purpose / default |
+|---|---|
+| `MONGO_URI` | MongoDB connection URI; the application uses database `multi_agent_ai` |
+| `JWT_SECRET_KEY`, `JWT_ALGORITHM` | Private signing secret and algorithm; example algorithm: `HS256` |
+| `GROQ_API_KEY` | Default credential when a numbered slot is unset |
+| `GROQ_API_KEY1` … `GROQ_API_KEY5` | Optional per-slot credentials, assigned as shown above; configure these for the five-key setup |
+| `GROQ_MODEL` | Shared model selection; default `qwen/qwen3.8-27b` |
+| `EXA_API_KEY` | Web-search credential for research |
+| `RESEARCH_MAX_WORKERS` | Concurrent task pipelines; default `2`, clamped to `1–3` |
+| `DOCUMENT_MAX_BYTES` | Upload cap; default `10485760` bytes (10 MiB) |
+| `DOCUMENT_CHUNK_CHARS`, `DOCUMENT_CHUNK_OVERLAP` | Chunk defaults: `900`, `140` |
+| `DOCUMENT_TOP_K`, `DOCUMENT_CONTEXT_CHARS` | Candidate/context defaults: `5`, `4500` |
+| `DOCUMENT_MAX_COSINE_DISTANCE` | Retrieval cutoff; default `0.70` |
+
+Frontend: set **`VITE_API_URL=http://localhost:8000`** in `frontend/.env`. The provided local CORS configuration permits frontend port 5173. For Atlas, authorize your development machine through its network access controls and use a database user with the necessary application-database permissions. The first embedding request may download MiniLM model files.
+
+Before preparing the unique-email index on an existing database, follow the [account preflight guide](docs/AUTH_FIXES.md#existing-account-preflight-and-manual-action). Unsafe existing data blocks registration; accounts are never automatically merged or repaired. The default checker is read-only:
+
+~~~powershell
+.\venv\Scripts\python.exe -m backend.auth.check_accounts
 ~~~
 
-For Atlas, allow the machine's IP under Network Access and use a database user with read/write access to the application database. The app creates an owner/time index on the telemetry collection. Keep the local frontend API URL at **http://localhost:8000**. The first embedding request may download MiniLM model files.
-
-Run the services in separate terminals from the repository root:
+Run each service in a separate terminal, keeping the repository root as the working directory:
 
 ~~~powershell
 .\venv\Scripts\python.exe -m uvicorn backend.api.main:app --reload --port 8000
@@ -81,26 +122,40 @@ Run the services in separate terminals from the repository root:
 npm.cmd --prefix frontend run dev -- --port 5173 --strictPort
 ~~~
 
-Open [localhost:5173](http://localhost:5173), create an account, and sign in.
+Open [localhost:5173](http://localhost:5173), create an account, and sign in. FastAPI's interactive API documentation is available at [localhost:8000/docs](http://localhost:8000/docs).
 
-## Testing and evaluation
+## Evaluation
+
+The [large-scale benchmark report](docs/RAG_LARGE_SCALE_BENCHMARK.md) records checksums, sampling, retrieval metrics, latency/resources, 24 weak examples, and optimization experiments. [Machine-readable results](docs/benchmarks/) are included.
+
+- **SQuAD 2.0:** seed-42 sample of **3,000 questions**, comprising **1,498 answerable** and **1,502 unanswerable-in-origin** questions. Retrieval searched all **1,204 development-set paragraphs**, indexed as **1,571 chunks**. The unchanged five-candidate pipeline achieved **89.39% Recall@5** over the answerable questions.
+- A hit means retrieving the **official originating paragraph** among the available top-five unique source documents. It does not establish that the final answer is correct, that every claim is supported, or that other corpus paragraphs are irrelevant. Unanswerable-in-origin questions are excluded from the recall denominator, not from the evaluation run.
+- The separate **BEIR ArguAna** run evaluated all **1,406 queries** against **8,674 documents**. Its counterargument task, self-match convention, and five unavailable labelled source IDs require separate interpretation; its scores are not directly comparable to SQuAD.
+
+Both large-scale runs used real local embeddings and Chroma retrieval in isolated temporary stores, with **zero Groq/Exa calls**. Follow the report for dataset downloads, cached-model preparation, reproduction commands, and the distinction between cached-search and uncached online latency. ArguAna indexing time is explicitly a resumed-build measurement.
+
+The original [synthetic evaluator](backend/evaluation/run.py) remains separate: **8/8 cases passed**, with **100% Recall@5**, **91.7% Precision@5**, and **100% Hit Rate@5** over six answerable cases. It uses real embeddings and deterministic answer fixtures. Its passage labels and precision denominator differ from the public benchmarks; scores are not directly comparable or measures of live Groq answer accuracy.
+
+## Checks and development
+
+These focused checks do not make Groq/Exa requests. Broader backend suites require pre-import database/vector isolation; use the guarded commands in the [benchmark report](docs/RAG_LARGE_SCALE_BENCHMARK.md#reproduce). Avoid unrestricted legacy test discovery: some older demo scripts invoke live providers or initialize persistent stores.
 
 ~~~powershell
-.\venv\Scripts\python.exe -m unittest backend.test_chat_workspace backend.test_document_rag backend.test_rag_evaluation backend.test_observability -v
-.\venv\Scripts\python.exe -m compileall -q backend
-.\venv\Scripts\python.exe -m backend.evaluation.run --top-k 5
+.\venv\Scripts\python.exe -m unittest backend.evaluation.test_large_scale -v
+node frontend/audit/conversationContext.test.mjs
+node frontend/audit/events.test.mjs
 npm.cmd --prefix frontend run lint
 npm.cmd --prefix frontend run build
 git diff --check
 ~~~
 
-Dataset 1.0 passed **8/8 synthetic cases** with **100% recall@5, 91.7% precision@5, and 100% hit rate@5**. The benchmark uses real local embeddings, labelled passages, and deterministic answer fixtures. Retrieval scores average the six answerable cases. An obsolete policy retrieved alongside the correct policy reduced precision. The result measures this small benchmark; it does not measure live Groq answer accuracy.
-
-The runner writes its detailed report to the ignored **rag_eval_results.json**. To refresh the dashboard's allowlisted aggregate summary from the synthetic dataset, run:
+The synthetic evaluator writes its detailed report to ignored `rag_eval_results.json`:
 
 ~~~powershell
-.\venv\Scripts\python.exe -m backend.evaluation.run --top-k 5 --publish-summary
+.\venv\Scripts\python.exe -m backend.evaluation.run --top-k 5
 ~~~
+
+Add `--publish-summary` only when intentionally refreshing the dashboard's separate **synthetic** aggregate benchmark. The dashboard does not automatically publish the SQuAD result.
 
 ## Screenshots and demo
 
@@ -109,11 +164,3 @@ These screenshots show the running local app. The dashboard's request metrics ca
 ![AgentFlow AI chat workspace](docs/chat-workspace.png)
 
 ![AgentFlow AI observability dashboard showing test traffic](docs/observability.png)
-
-## Limitations and future work
-
-- The evaluation dataset is small, and Groq free-tier limits can affect long multi-agent requests.
-- PDF retrieval needs a text layer. Scanned documents need OCR, which is outside the current scope.
-- ChromaDB uses local disk in normal operation. A multi-instance deployment would need a shared storage and migration design.
-- Prompt injection can still affect generated text. Citation IDs identify retrieved passages, and verifying factual support still takes review.
-- Future retrieval work could add hybrid search and reranking. A cross-account administrator dashboard would need explicit role-based authorization.
